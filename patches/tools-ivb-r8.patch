@@ -1,0 +1,44 @@
+--- a/tools/ivb/ivb_lower.py
++++ b/tools/ivb/ivb_lower.py
+@@ -213,6 +213,16 @@
+     'VEX_VPBLENDD_XMM_XMM_XMMM128_IMM8': (Code.VEX_VBLENDPS_XMM_XMM_XMMM128_IMM8, 'rrrm_u8'),
+     'VEX_VPBLENDD_YMM_YMM_YMMM256_IMM8': (Code.VEX_VBLENDPS_YMM_YMM_YMMM256_IMM8, 'rrrm_u8'),
+     'VEX_VPBROADCASTQ_XMM_XMMM64': (Code.VEX_VMOVDDUP_XMM_XMMM64, 'rr_rm'),
++    # R8 bit-equivalent AVX1 forms: integer unpack of dwords/qwords and
++    # in-lane dword shuffle have the same lane bit patterns as their float
++    # counterparts (VUNPCK{L,H}PS/PD and VPERMILPS imm8). These encode to
++    # the same length (or one byte longer for VPERMILPS) instead of the
++    # multi-instruction 128-bit pair lowering, and are in-place eligible.
++    'VEX_VPUNPCKLDQ_YMM_YMM_YMMM256': (Code.VEX_VUNPCKLPS_YMM_YMM_YMMM256, 'rrr_rrm'),
++    'VEX_VPUNPCKHDQ_YMM_YMM_YMMM256': (Code.VEX_VUNPCKHPS_YMM_YMM_YMMM256, 'rrr_rrm'),
++    'VEX_VPUNPCKLQDQ_YMM_YMM_YMMM256': (Code.VEX_VUNPCKLPD_YMM_YMM_YMMM256, 'rrr_rrm'),
++    'VEX_VPUNPCKHQDQ_YMM_YMM_YMMM256': (Code.VEX_VUNPCKHPD_YMM_YMM_YMMM256, 'rrr_rrm'),
++    'VEX_VPSHUFD_YMM_YMMM256_IMM8': (Code.VEX_VPERMILPS_YMM_YMMM256_IMM8, 'rr_u8'),
+ }
+ 
+ # 2x128-bit in-lane binary AVX2 -> VEX-128 AVX1 mapping (dst_ymm = op_128(a_lo, b_lo) : op_128(a_hi, b_hi))
+@@ -569,6 +579,11 @@
+             if insn.op1_kind == OpKind.MEMORY:
+                 return [Instruction.create_reg_mem(target_code, insn.op0_register, extract_mem(insn))], label_base
+             return [Instruction.create_reg_reg(target_code, insn.op0_register, insn.op1_register)], label_base
++        elif form == 'rr_u8':
++            imm = insn.immediate8
++            if insn.op1_kind == OpKind.MEMORY:
++                return [Instruction.create_reg_mem_u32(target_code, insn.op0_register, extract_mem(insn), imm)], label_base
++            return [Instruction.create_reg_reg_u32(target_code, insn.op0_register, insn.op1_register, imm)], label_base
+ 
+     if mnem in ('MONITORX', 'CLWB'):
+         return [Instruction.create(Code.NOPQ)], label_base
+@@ -1009,6 +1024,12 @@
+                 Instruction.create_reg_reg_reg(c128, XMM_REGS[d], XMM_REGS[d], XMM_REGS[d]),
+                 Instruction.create_reg_reg_reg_u32(Code.VEX_VINSERTF128_YMM_YMM_XMMM128_IMM8, YMM_REGS[d], YMM_REGS[d], XMM_REGS[d], 1),
+             ], label_base
++        # R8 fast path for always-zero same-source idioms: vpcmpgt/vpsub/
++        # vpandn/vpxor ymmX, ymmY, ymmY. A VEX.128 VPXOR zeroes all 256 bits
++        # of the destination YMM (the upper half is cleared).
++        if (mnem.startswith('VPCMPGT') or mnem.startswith('VPSUB') or mnem in ('VPANDN', 'VPXOR')) \
++                and insn.op2_kind == OpKind.REGISTER and REG_TO_VEC_IDX[insn.op2_register] == s1:
++            return [Instruction.create_reg_reg_reg(Code.VEX_VPXOR_XMM_XMM_XMMM128, XMM_REGS[d], XMM_REGS[d], XMM_REGS[d])], label_base
+         t0, t1 = pick_vec_temps(insn, 2)
+         out = [save_ymm(t0, 0), save_ymm(t1, 1)]
+         out.append(Instruction.create_reg_reg_u32(Code.VEX_VEXTRACTF128_XMMM128_YMM_IMM8, XMM_REGS[t0], YMM_REGS[s1], 1))
